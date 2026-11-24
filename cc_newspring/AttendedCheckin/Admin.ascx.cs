@@ -87,19 +87,8 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     CurrentCheckInState = null;
                     CurrentWorkflow = null;
 
-                    // If checkin type not set, try to calculate it from the group types.
-                    if ( !LocalDeviceConfig.CurrentCheckinTypeId.HasValue )
-                    {
-                        foreach ( int groupTypeId in LocalDeviceConfig.CurrentGroupTypeIds )
-                        {
-                            var checkinType = GetCheckinType( groupTypeId );
-                            if ( checkinType != null )
-                            {
-                                LocalDeviceConfig.CurrentCheckinTypeId = checkinType.Id;
-                                break;
-                            }
-                        }
-                    }
+                    // Make sure the check-in type matches the configured group types.
+                    SetCheckinTypeFromGroupTypes( LocalDeviceConfig.CurrentGroupTypeIds );
 
                     // Save the check-in state
                     SaveState();
@@ -291,21 +280,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 LocalDeviceConfig.CurrentKioskId = hfKiosk.ValueAsInt();
             }
 
-            // calculate checkin type from the group types if Kiosk and GroupTypes were passed
-            if ( LocalDeviceConfig.CurrentKioskId.HasValue && selectedGroupTypes.Any() && !LocalDeviceConfig.CurrentCheckinTypeId.HasValue )
+            // Calculate the check-in type from the selected group types. The saved value is
+            // persisted in a long-lived cookie, so it may belong to a different configuration.
+            if ( LocalDeviceConfig.CurrentKioskId.HasValue )
             {
-                if ( !LocalDeviceConfig.CurrentCheckinTypeId.HasValue )
-                {
-                    foreach ( int groupTypeId in selectedGroupTypes )
-                    {
-                        var checkinType = GetCheckinType( groupTypeId );
-                        if ( checkinType != null )
-                        {
-                            LocalDeviceConfig.CurrentCheckinTypeId = checkinType.Id;
-                            break;
-                        }
-                    }
-                }
+                SetCheckinTypeFromGroupTypes( selectedGroupTypes );
             }
 
             // return if kiosk isn't active
@@ -526,6 +505,30 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         #endregion Storage Methods
 
         #region Internal Methods
+
+        /// <summary>
+        /// Sets the device's check-in type to the configuration that owns the given group types.
+        /// A CheckinTypeId on the query string is treated as an explicit override and is kept.
+        /// If no check-in type can be determined, the current value is left unchanged.
+        /// </summary>
+        /// <param name="groupTypeIds">The selected group type identifiers.</param>
+        private void SetCheckinTypeFromGroupTypes( IEnumerable<int> groupTypeIds )
+        {
+            if ( groupTypeIds == null || PageParameter( "CheckinTypeId" ).AsIntegerOrNull().HasValue )
+            {
+                return;
+            }
+
+            foreach ( int groupTypeId in groupTypeIds )
+            {
+                var checkinType = GetCheckinType( groupTypeId );
+                if ( checkinType != null )
+                {
+                    LocalDeviceConfig.CurrentCheckinTypeId = checkinType.Id;
+                    return;
+                }
+            }
+        }
 
         /// <summary>
         /// Gets the primary check-in area to read settings from
