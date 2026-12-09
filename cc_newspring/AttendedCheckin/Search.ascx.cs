@@ -113,6 +113,13 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     }
                     else if ( Request.Form["__EVENTARGUMENT"] == "Family_Id_Search" )
                     {
+                        // family id searches are only allowed when the check-in configuration uses the Family Id search type
+                        if ( CurrentCheckInType == null || CurrentCheckInType.SearchType == null
+                            || !CurrentCheckInType.SearchType.Guid.Equals( Rock.SystemGuid.DefinedValue.CHECKIN_SEARCH_TYPE_FAMILY_ID.AsGuid() ) )
+                        {
+                            return;
+                        }
+
                         // only a single family id is accepted so the family list can't be walked in bulk
                         var familyId = hfSearchEntry.Value.Trim().AsIntegerOrNull();
                         if ( !familyId.HasValue || familyId.Value <= 0 )

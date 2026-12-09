@@ -224,11 +224,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         {
             // match kiosk by ip/name.
             var ipAddress = RockPage.GetClientIpAddress();
-            var lookupKioskName = GetAttributeValue( "EnableReverseLookup" ).AsBoolean( false );
 
+            // reuse the device match for this request so the lookup only runs once
             var rockContext = new RockContext();
-            var checkInDeviceTypeId = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.DEVICE_TYPE_CHECKIN_KIOSK ).Id;
-            var device = new DeviceService( rockContext ).GetByIPAddress( ipAddress, checkInDeviceTypeId, lookupKioskName );
+            var matchedKioskId = GetMatchedKioskId();
+            var device = matchedKioskId.HasValue ? new DeviceService( rockContext ).Get( matchedKioskId.Value ) : null;
 
             var hostName = string.Empty;
             var deviceLocation = string.Empty;
@@ -546,6 +546,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <returns>The matched kiosk identifier, or <c>null</c> if no kiosk matches.</returns>
         private int? GetMatchedKioskId()
         {
+            if ( _matchedKioskIdLoaded )
+            {
+                return _matchedKioskId;
+            }
+
             var ipAddress = RockPage.GetClientIpAddress();
             var lookupKioskName = GetAttributeValue( "EnableReverseLookup" ).AsBoolean( false );
             var checkInDeviceTypeId = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.DEVICE_TYPE_CHECKIN_KIOSK ).Id;
@@ -553,9 +558,21 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             using ( var rockContext = new RockContext() )
             {
                 var device = new DeviceService( rockContext ).GetByIPAddress( ipAddress, checkInDeviceTypeId, lookupKioskName );
-                return device != null ? device.Id : ( int? ) null;
+                _matchedKioskId = device != null ? device.Id : ( int? ) null;
+                _matchedKioskIdLoaded = true;
+                return _matchedKioskId;
             }
         }
+
+        /// <summary>
+        /// The kiosk matched to this client, cached for the current request.
+        /// </summary>
+        private int? _matchedKioskId;
+
+        /// <summary>
+        /// Whether <see cref="_matchedKioskId"/> has been looked up for the current request.
+        /// </summary>
+        private bool _matchedKioskIdLoaded;
 
         /// <summary>
         /// Determines whether the group type is a check-in configuration (check-in template).
