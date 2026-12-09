@@ -37,7 +37,7 @@
                                     <Columns>
                                         <Rock:RockTemplateField HeaderStyle-CssClass="col-xs-3" HeaderText="Name" ItemStyle-CssClass="col-xs-3" >
                                             <ItemTemplate>
-                                                <%# Eval("Name") %><asp:Literal ID="ltContent" runat="server" />
+                                                <%#: Eval("Name") %><asp:Literal ID="ltContent" runat="server" />
                                             </ItemTemplate>
                                         </Rock:RockTemplateField>
                                         <Rock:RockBoundField HeaderStyle-CssClass="col-xs-1 centered" HeaderText="Age" ItemStyle-CssClass="col-xs-1 centered" DataField="Age" Visible="false" />

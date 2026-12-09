@@ -22,6 +22,8 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
     [LinkedPage( "Admin Page" )]
     [BooleanField( "Show Key Pad", "Show the number key pad on the search screen", false )]
     [BooleanField( "Enable Search Auto Focus", "Auto focus to search input on load. You will want to disable this if you are using a barcode scanner. (default: true)", true )]
+    [IntegerField( "Minimum Text Length", "Minimum length for name searches (defaults to 2).", false, 2, "", 0, "MinimumTextLength" )]
+    [IntegerField( "Maximum Text Length", "Maximum length for name searches (defaults to 50).", false, 50, "", 0, "MaximumTextLength" )]
     public partial class Search : CheckInBlock
     {
         #region Control Methods
@@ -111,8 +113,16 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     }
                     else if ( Request.Form["__EVENTARGUMENT"] == "Family_Id_Search" )
                     {
+                        // only a single family id is accepted so the family list can't be walked in bulk
+                        var familyId = hfSearchEntry.Value.Trim().AsIntegerOrNull();
+                        if ( !familyId.HasValue || familyId.Value <= 0 )
+                        {
+                            maWarning.Show( "Please enter a single family id.", ModalAlertType.Warning );
+                            return;
+                        }
+
                         var dv = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.CHECKIN_SEARCH_TYPE_FAMILY_ID );
-                        SearchFamilyById( dv, hfSearchEntry.Value );
+                        SearchFamilyById( dv, familyId.Value.ToString() );
                     }
                 }
             }
@@ -176,9 +186,32 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     }
                 }
 
-                // check the type of search
+                // check the type of search, honoring the search type allowed by the check-in configuration
+                var configuredSearchTypeGuid = CurrentCheckInType != null && CurrentCheckInType.SearchType != null ? CurrentCheckInType.SearchType.Guid : Guid.Empty;
+                var isPhoneOnly = configuredSearchTypeGuid == Rock.SystemGuid.DefinedValue.CHECKIN_SEARCH_TYPE_PHONE_NUMBER.AsGuid();
+                var isNameOnly = configuredSearchTypeGuid == Rock.SystemGuid.DefinedValue.CHECKIN_SEARCH_TYPE_NAME.AsGuid();
+
                 double searchNumber;
-                if ( Double.TryParse( searchInput, out searchNumber ) )
+                var isNumericSearch = Double.TryParse( searchInput, out searchNumber );
+                if ( !isNumericSearch && isPhoneOnly && !string.IsNullOrEmpty( searchInput.AsNumeric() ) )
+                {
+                    // allow formatted phone numbers such as (555) 123-4567 on phone-only configurations
+                    searchInput = searchInput.AsNumeric();
+                    isNumericSearch = true;
+                }
+
+                if ( isNumericSearch && isNameOnly )
+                {
+                    maWarning.Show( "<ul><li>Please search by name</li></ul>", ModalAlertType.Warning );
+                    return;
+                }
+                else if ( !isNumericSearch && isPhoneOnly )
+                {
+                    maWarning.Show( "<ul><li>Please search by phone number</li></ul>", ModalAlertType.Warning );
+                    return;
+                }
+
+                if ( isNumericSearch )
                 {
                     CurrentCheckInState.CheckIn.SearchType = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.CHECKIN_SEARCH_TYPE_PHONE_NUMBER );
                     var minLength = CurrentCheckInType != null ? CurrentCheckInType.MinimumPhoneSearchLength : 4;
@@ -197,6 +230,19 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 else
                 {
                     CurrentCheckInState.CheckIn.SearchType = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.CHECKIN_SEARCH_TYPE_NAME );
+                    var minLength = GetAttributeValue( "MinimumTextLength" ).AsIntegerOrNull() ?? 2;
+                    var maxLength = GetAttributeValue( "MaximumTextLength" ).AsIntegerOrNull() ?? 50;
+                    var nameLength = ( searchInput ?? string.Empty ).Trim().Length;
+
+                    if ( nameLength < minLength || nameLength > maxLength )
+                    {
+                        var errorMsg = ( nameLength > maxLength )
+                            ? string.Format( "<ul><li>Please enter no more than {0} character(s)</li></ul>", maxLength )
+                            : string.Format( "<ul><li>Please enter at least {0} character(s)</li></ul>", minLength );
+
+                        maWarning.Show( errorMsg, ModalAlertType.Warning );
+                        return;
+                    }
                 }
 
                 // remember the current search value

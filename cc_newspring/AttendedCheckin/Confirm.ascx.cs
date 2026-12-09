@@ -36,7 +36,8 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
     [BooleanField( "Display Child Age/Grade", "By default, the person name is the only thing displayed. Select this option to display age and grade to help with child selections.", false, "", 4, "DisplayChildAgeGrade" )]
     [BinaryFileField( Rock.SystemGuid.BinaryFiletype.CHECKIN_LABEL, "Designated Single Label", "Select a label to print once per print job.  Unselect the label to print it with every print job.", false, "", "", 5 )]
     [BooleanField( "Reprint Designated Label", "By default, the designated label will print once for each print job. Toggle this setting to print once for the page, regardless of how many print jobs are created.", true, "", 6 )]
-    [CodeEditorField( "Content Template", "The lava that will be used to render content to appear underneath the child's name.", CodeEditorMode.Lava, required: false, order: 7 )]
+    [CodeEditorField( "Content Template", "The lava that will be used to render content to appear underneath the child's name. The output is not encoded, so use the Escape filter on person fields.", CodeEditorMode.Lava, required: false, order: 7 )]
+    [LavaCommandsField( "Enabled Lava Commands", "The Lava commands that should be enabled for the Content Template.", false, order: 8 )]
     public partial class Confirm : CheckInBlock
     {
         #region Fields
@@ -120,6 +121,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             var selectedPeopleList = CurrentCheckInState.CheckIn.Families.FirstOrDefault( f => f.Selected )
                 .People.Where( p => p.Selected ).OrderBy( p => p.Person.FullNameReversed ).ToList();
             var contentTemplate = GetAttributeValue( "ContentTemplate" );
+            var enabledLavaCommands = GetAttributeValue( "EnabledLavaCommands" );
 
             if ( GetAttributeValue( "DisplayChildAgeGrade" ).AsBoolean() )
             {
@@ -174,7 +176,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                                     mergeObjects.Add( "Group", group );
                                     mergeObjects.Add( "Location", location );
 
-                                    checkIn.Content = contentTemplate.ResolveMergeFields( mergeObjects, null );
+                                    checkIn.Content = contentTemplate.ResolveMergeFields( mergeObjects, enabledLavaCommands );
                                 }
 
                                 if ( person.Person.GradeOffset != null )
@@ -238,7 +240,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                         mergeObjects.Add( "Group", null );
                         mergeObjects.Add( "Location", null );
 
-                        checkIn.Content = contentTemplate.ResolveMergeFields( mergeObjects, null );
+                        checkIn.Content = contentTemplate.ResolveMergeFields( mergeObjects, enabledLavaCommands );
                     }
 
                     checkInList.Add( checkIn );
@@ -642,12 +644,14 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                             {
                                 if ( !string.IsNullOrWhiteSpace( mergeField.Value ) )
                                 {
-                                    printContent = Regex.Replace( printContent, string.Format( @"(?<=\^FD){0}(?=\^FS)", mergeField.Key ), ZebraFormatString( mergeField.Value ) );
+                                    // remove ZPL command characters from the value and insert it literally (no $ substitutions)
+                                    var mergeValue = ZebraFormatString( EscapeZplFieldValue( mergeField.Value ) );
+                                    printContent = Regex.Replace( printContent, string.Format( @"(?<=\^FD){0}(?=\^FS)", Regex.Escape( mergeField.Key ) ), m => mergeValue );
                                 }
                                 else
                                 {
-                                    printContent = Regex.Replace( printContent, string.Format( @"\^FO.*\^FS\s*(?=\^FT.*\^FD{0}\^FS)", mergeField.Key ), string.Empty );
-                                    printContent = Regex.Replace( printContent, string.Format( @"\^FD{0}\^FS", mergeField.Key ), "^FD^FS" );
+                                    printContent = Regex.Replace( printContent, string.Format( @"\^FO.*\^FS\s*(?=\^FT.*\^FD{0}\^FS)", Regex.Escape( mergeField.Key ) ), string.Empty );
+                                    printContent = Regex.Replace( printContent, string.Format( @"\^FD{0}\^FS", Regex.Escape( mergeField.Key ) ), "^FD^FS" );
                                 }
                             }
 
@@ -783,10 +787,26 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
 	    }}
 
         onPrintClick();
-            ", ZebraFormatString( jsonObject ) );
+            ", ZebraFormatString( jsonObject ).Replace( "</", "<\\/" ) );
 
             // note this function is stateless and will add a new script for each postback
             ScriptManager.RegisterStartupScript( pnlSelectedGrid, pnlSelectedGrid.GetType(), "addLabelScript", script, true );
+        }
+
+        /// <summary>
+        /// Removes the ZPL command prefix characters (^ and ~) from a merge field value so person
+        /// data can't end the label field early or add printer commands.
+        /// </summary>
+        /// <param name="value">The merge field value.</param>
+        /// <returns>The value without ZPL command characters.</returns>
+        private static string EscapeZplFieldValue( string value )
+        {
+            if ( string.IsNullOrEmpty( value ) )
+            {
+                return value;
+            }
+
+            return value.Replace( "^", string.Empty ).Replace( "~", string.Empty );
         }
 
         /// <summary>
