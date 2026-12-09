@@ -760,7 +760,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         {
             // Test prints go only to this client's own device, unless the user administers this block.
             var canTestPrint = LocalDeviceConfig.CurrentKioskId != null
-                && ( IsUserAuthorized( Authorization.ADMINISTRATE ) || LocalDeviceConfig.CurrentKioskId == GetMatchedKioskId() );
+                && ( IsUserAuthorized( Rock.Security.Authorization.ADMINISTRATE ) || LocalDeviceConfig.CurrentKioskId == GetMatchedKioskId() );
             if ( LocalDeviceConfig.CurrentKioskId != null && !canTestPrint )
             {
                 maAlert.Show( "Test prints can only be sent from a known check-in station.", ModalAlertType.Alert );
