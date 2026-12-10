@@ -12,6 +12,7 @@ using Rock.CheckIn;
 using Rock.Data;
 using Rock.Lava;
 using Rock.Model;
+using Rock.Security;
 using Rock.Web.Cache;
 using Rock.Web.UI.Controls;
 
@@ -97,6 +98,17 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// </summary>
         private List<ScheduleAttendance> ScheduleAttendanceList = new List<ScheduleAttendance>();
 
+        /// <summary>
+        /// Gets a value indicating whether the current user can view and edit a family member's profile.
+        /// </summary>
+        private bool CanEditProfile
+        {
+            get
+            {
+                return CurrentPerson != null;
+            }
+        }
+
         #endregion Variables
 
         #region Control Methods
@@ -130,8 +142,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 {
                     // Set the nickname
                     var nickName = person.Person.NickName ?? person.Person.FirstName;
-                    lblPersonName.Text = string.Format( "{0} {1}", nickName, person.Person.LastName );
+                    lblPersonName.Text = string.Format( "{0} {1}", nickName, person.Person.LastName ).EncodeHtml();
                 }
+
+                // editing a profile changes person data, so it requires a signed-in operator
+                lbEditInfo.Visible = CanEditProfile;
 
                 DisplayPreference = ( NameDisplay ) GetAttributeValue( "DisplayNames" ).AsType<int>();
 
@@ -186,7 +201,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             var attributeGuidList = GetAttributeValue( "ProfileAttributes" ).SplitDelimitedValues();
             foreach ( var attributeGuid in attributeGuidList )
             {
-                AttributeCache.Get( new Guid( attributeGuid ) ).AddControl( phAttributes.Controls, string.Empty, "", true, true );
+                var attribute = AttributeCache.Get( attributeGuid.AsGuid() );
+                if ( attribute != null && attribute.IsAuthorized( Authorization.EDIT, CurrentPerson ) )
+                {
+                    attribute.AddControl( phAttributes.Controls, string.Empty, "", true, true );
+                }
             }
 
             hdrLocations.InnerText = DisplayPreference.GetDescription();
@@ -432,7 +451,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 var groupType = ( CheckInGroupType ) e.Item.DataItem;
                 var lbGroupType = ( LinkButton ) e.Item.FindControl( "lbGroupType" );
                 lbGroupType.CommandArgument = groupType.GroupType.Id.ToString();
-                lbGroupType.Text = groupType.GroupType.Name;
+                lbGroupType.Text = groupType.GroupType.Name.EncodeHtml();
 
                 var selectedGroupTypeId = ViewState["groupTypeId"].ToStringSafe().AsType<int?>();
                 if ( groupType.Selected && selectedGroupTypeId != null && groupType.GroupType.Id == selectedGroupTypeId )
@@ -458,7 +477,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 {
                     case NameDisplay.Location:
                         var location = ( CheckInLocation ) e.Item.DataItem;
-                        lbLocation.Text = location.Location.Name;
+                        lbLocation.Text = location.Location.Name.EncodeHtml();
                         lbLocation.CommandName = location.Location.Name;
                         lbLocation.CommandArgument = location.Location.Id.ToString();
                         itemSelected = location.Selected;
@@ -466,7 +485,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
 
                     case NameDisplay.Group:
                         var group = ( CheckInGroup ) e.Item.DataItem;
-                        lbLocation.Text = group.Group.Name;
+                        lbLocation.Text = group.Group.Name.EncodeHtml();
                         lbLocation.CommandName = group.Group.Name;
                         lbLocation.CommandArgument = group.Locations.Select( l => l.Location.Id ).FirstOrDefault().ToStringSafe();
                         itemSelected = group.Selected;
@@ -476,7 +495,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                         var locationId = ViewState["locationId"] as int?;
                         var checkInGroup = ( CheckInGroup ) e.Item.DataItem;
                         var checkInLocation = checkInGroup.Locations.FirstOrDefault( l => l.Location.Id == locationId ) ?? checkInGroup.Locations.FirstOrDefault();
-                        lbLocation.Text = string.Format( "{0} / {1}", checkInGroup.Group.Name, checkInLocation.Location.Name );
+                        lbLocation.Text = string.Format( "{0} / {1}", checkInGroup.Group.Name, checkInLocation.Location.Name ).EncodeHtml();
                         lbLocation.CommandName = checkInGroup.Group.Name;
                         lbLocation.CommandArgument = checkInLocation.Location.Id.ToString();
                         itemSelected = checkInGroup.Selected;
@@ -510,11 +529,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 if ( CurrentCheckInType != null && CurrentCheckInType.DisplayLocationCount )
                 {
                     var scheduleAttendance = ScheduleAttendanceList.Where( s => s.ScheduleId == schedule.Schedule.Id );
-                    lbSchedule.Text = string.Format( "{0} ({1})", schedule.Schedule.Name, scheduleAttendance.Select( s => s.AttendanceCount ).FirstOrDefault() );
+                    lbSchedule.Text = string.Format( "{0} ({1})", schedule.Schedule.Name, scheduleAttendance.Select( s => s.AttendanceCount ).FirstOrDefault() ).EncodeHtml();
                 }
                 else
                 {
-                    lbSchedule.Text = string.Format( "{0}", schedule.Schedule.Name );
+                    lbSchedule.Text = schedule.Schedule.Name.EncodeHtml();
                 }
             }
         }
@@ -660,8 +679,16 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void lbEditInfo_Click( object sender, EventArgs e )
         {
-            BindInfo();
-            mdlInfo.Show();
+            if ( !CanEditProfile )
+            {
+                maWarning.Show( "You must be signed in to update a profile.", ModalAlertType.Warning );
+                return;
+            }
+
+            if ( BindInfo() )
+            {
+                mdlInfo.Show();
+            }
         }
 
         /// <summary>
@@ -678,11 +705,22 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 return;
             }
 
+            // only people in the selected check-in family can be edited, and only by a signed-in operator
             var checkinPerson = GetCurrentPerson();
+            if ( checkinPerson == null || !CanEditProfile )
+            {
+                mdlInfo.Hide();
+                maWarning.Show( InvalidParameterError, ModalAlertType.Warning );
+                return;
+            }
+
             var rockContext = new RockContext();
             var profileChanges = new History.HistoryChangeList();
             var dbPerson = new PersonService( rockContext ).Get( checkinPerson.Person.Id );
             dbPerson.LoadAttributes();
+
+            // the contact info of someone with a login is used for account recovery, so it can't be changed here
+            var canEditContactInfo = CanEditContactInfo( dbPerson.Id, rockContext );
 
             History.EvaluateChange( profileChanges, "First Name", dbPerson.FirstName, tbFirstName.Text );
             dbPerson.FirstName = tbFirstName.Text;
@@ -712,7 +750,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 checkinPerson.Person.BirthYear = ( ( DateTime ) DOB ).Year;
             }
 
-            if ( !string.IsNullOrWhiteSpace( tbPhone.Text ) )
+            if ( canEditContactInfo && !string.IsNullOrWhiteSpace( tbPhone.Text ) )
             {
                 var unformattedNumber = tbPhone.Text.RemoveSpecialCharacters();
                 var personPhoneType = DefinedValueCache.Get( GetAttributeValue( "DefaultPhoneType" ).AsGuid(), rockContext );
@@ -746,9 +784,12 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 }
             }
 
-            History.EvaluateChange( profileChanges, "Email", dbPerson.Email, tbEmail.Text );
-            dbPerson.Email = tbEmail.Text;
-            checkinPerson.Person.Email = tbEmail.Text;
+            if ( canEditContactInfo )
+            {
+                History.EvaluateChange( profileChanges, "Email", dbPerson.Email, tbEmail.Text );
+                dbPerson.Email = tbEmail.Text;
+                checkinPerson.Person.Email = tbEmail.Text;
+            }
 
             History.EvaluateChange( profileChanges, "Nickname", dbPerson.NickName, tbNickname.Text );
             dbPerson.NickName = tbNickname.Text.Length > 0 ? tbNickname.Text : tbFirstName.Text;
@@ -791,7 +832,13 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             var attributeGuidList = GetAttributeValue( "ProfileAttributes" ).SplitDelimitedValues();
             foreach ( var attributeGuid in attributeGuidList )
             {
-                var attribute = AttributeCache.Get( new Guid( attributeGuid ), rockContext );
+                var attribute = AttributeCache.Get( attributeGuid.AsGuid(), rockContext );
+                if ( attribute == null || !attribute.IsAuthorized( Authorization.EDIT, CurrentPerson ) )
+                {
+                    // keep the stored value of attributes this user is not allowed to edit
+                    continue;
+                }
+
                 var attributeControl = phAttributes.FindControl( string.Format( "attribute_field_{0}", attribute.Id ) );
                 if ( attributeControl != null )
                 {
@@ -1091,13 +1138,15 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <summary>
         /// Binds the edit info modal.
         /// </summary>
-        protected void BindInfo()
+        protected bool BindInfo()
         {
+            // only load a person who is in the selected family of the server-side check-in state
             Person person = null;
-            var currentPersonId = Request.QueryString["personId"].AsType<int?>();
-            if ( currentPersonId.HasValue )
+            var rockContext = new RockContext();
+            var checkinPerson = GetCurrentPerson();
+            if ( checkinPerson != null )
             {
-                person = new PersonService( new RockContext() ).Get( ( int ) currentPersonId );
+                person = new PersonService( rockContext ).Get( checkinPerson.Person.Id );
             }
 
             if ( person != null )
@@ -1120,6 +1169,10 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 tbPhone.Label = personPhoneType.Value + " Phone";
                 tbPhone.Text = person.PhoneNumbers.Where( n => n.NumberTypeValueId == personPhoneType.Id ).Select( n => n.NumberFormatted ).FirstOrDefault();
                 tbEmail.Text = person.Email;
+
+                var canEditContactInfo = CanEditContactInfo( person.Id, rockContext );
+                tbPhone.Enabled = canEditContactInfo;
+                tbEmail.Enabled = canEditContactInfo;
 
                 tbFirstName.Required = true;
                 tbLastName.Required = true;
@@ -1151,17 +1204,51 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 var attributeGuidList = GetAttributeValue( "ProfileAttributes" ).SplitDelimitedValues();
                 foreach ( var attributeGuid in attributeGuidList )
                 {
-                    var attribute = AttributeCache.Get( new Guid( attributeGuid ) );
-                    if ( attribute != null )
+                    var attribute = AttributeCache.Get( attributeGuid.AsGuid() );
+                    if ( attribute == null || !attribute.IsAuthorized( Authorization.VIEW, CurrentPerson ) )
                     {
-                        attribute.AddControl( phAttributes.Controls, person.GetAttributeValue( attribute.Key ), "", true, true );
+                        continue;
+                    }
+
+                    var attributeValue = person.GetAttributeValue( attribute.Key );
+                    if ( attribute.IsAuthorized( Authorization.EDIT, CurrentPerson ) )
+                    {
+                        attribute.AddControl( phAttributes.Controls, attributeValue, "", true, true );
+                    }
+                    else
+                    {
+                        // view-only attributes are shown as text and are not saved
+                        phAttributes.Controls.Add( new RockLiteral
+                        {
+                            Label = attribute.Name,
+                            Text = attribute.FieldType.Field.GetTextValue( attributeValue, attribute.ConfigurationValues ).EncodeHtml()
+                        } );
                     }
                 }
+
+                return true;
             }
-            else
+
+            maWarning.Show( InvalidParameterError, ModalAlertType.Warning );
+            return false;
+        }
+
+        /// <summary>
+        /// Determines whether the phone number and email of the person can be changed from the kiosk.
+        /// People with a login use their contact info for account recovery, so only a user with Edit
+        /// access to this block may change it.
+        /// </summary>
+        /// <param name="personId">The person identifier.</param>
+        /// <param name="rockContext">The rock context.</param>
+        /// <returns><c>true</c> if the contact info can be changed; otherwise <c>false</c>.</returns>
+        private bool CanEditContactInfo( int personId, RockContext rockContext )
+        {
+            if ( IsUserAuthorized( Authorization.EDIT ) )
             {
-                maWarning.Show( InvalidParameterError, ModalAlertType.Warning );
+                return true;
             }
+
+            return !new UserLoginService( rockContext ).GetByPersonId( personId ).Any();
         }
 
         /// <summary>
