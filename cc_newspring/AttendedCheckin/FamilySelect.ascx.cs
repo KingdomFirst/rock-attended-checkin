@@ -101,6 +101,23 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             }
         }
 
+        /// <summary>
+        /// The maximum number of people returned by the add person/visitor search.
+        /// </summary>
+        private const int MaxPersonSearchResults = 50;
+
+        /// <summary>
+        /// Gets a value indicating whether the current user can search for, add, or create people.
+        /// These functions expose and change person records, so they require a signed-in operator.
+        /// </summary>
+        private bool CanManagePeople
+        {
+            get
+            {
+                return CurrentPerson != null;
+            }
+        }
+
         #endregion Variables
 
         #region Control Methods
@@ -252,6 +269,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void lbAddVisitor_Click( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             lblAddPersonHeader.Text = "Add Visitor";
             hfNewPersonType.Value = "Visitor";
             LoadPersonFields();
@@ -265,6 +287,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void lbAddFamilyMember_Click( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             lblAddPersonHeader.Text = "Add Family Member";
             hfNewPersonType.Value = "Person";
             LoadPersonFields();
@@ -278,6 +305,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void lbNewFamily_Click( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             var newFamilyList = new List<SerializedPerson>();
             var familyMembersToAdd = dpNewFamily.PageSize * 2;
             newFamilyList.AddRange( Enumerable.Repeat( new SerializedPerson(), familyMembersToAdd ) );
@@ -386,7 +418,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
 						{1}
 				    </span>
                     <div class='fa fa-refresh fa-spin'></div>
-                ", family.Caption, family.SubCaption );
+                ", family.Caption.EncodeHtml(), family.SubCaption.EncodeHtml() );
 
                 if ( family.Selected )
                 {
@@ -419,7 +451,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     <span class='checkin-sub-title'>
 						Birthday: {1} Age: {2}
 				    </span>
-                ", person.Person.FullName, birthdayLabel, ageLabel );
+                ", person.Person.FullName.EncodeHtml(), birthdayLabel, ageLabel );
 
                 if ( person.Selected )
                 {
@@ -517,6 +549,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void lbPersonSearch_Click( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             var firstNameIsEmpty = string.IsNullOrEmpty( tbFirstName.Text );
             var lastNameIsEmpty = string.IsNullOrEmpty( tbLastName.Text );
 
@@ -540,6 +577,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs" /> instance containing the event data.</param>
         protected void lbNewPerson_Click( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             var newPerson = new SerializedPerson
             {
                 FirstName = tbFirstName.Text,
@@ -634,7 +676,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="GridViewCommandEventArgs"/> instance containing the event data.</param>
         protected void rGridPersonResults_AddExistingPerson( object sender, GridViewCommandEventArgs e )
         {
-            if ( e.CommandName.Equals( "Add" ) )
+            if ( e.CommandName.Equals( "Add" ) && EnsureCanManagePeople() )
             {
                 var selectedFamily = CurrentCheckInState.CheckIn.Families.FirstOrDefault( f => f.Selected );
                 if ( selectedFamily != null )
@@ -688,6 +730,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void lbSaveFamily_Click( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             var showContactInfo = GetAttributeValue( "ShowContactInfo" ).AsBoolean();
             var hideSpecialNeeds = GetAttributeValue( "HideSpecialNeeds" ).AsBoolean();
             var newFamilyList = (List<SerializedPerson>)ViewState["newFamily"] ?? new List<SerializedPerson>();
@@ -783,6 +830,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="PagePropertiesChangingEventArgs"/> instance containing the event data.</param>
         protected void lvNewFamily_PagePropertiesChanging( object sender, PagePropertiesChangingEventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             var showContactInfo = GetAttributeValue( "ShowContactInfo" ).AsBoolean();
             var hideSpecialNeeds = GetAttributeValue( "HideSpecialNeeds" ).AsBoolean();
             var newFamilyList = (List<SerializedPerson>)ViewState["newFamily"] ?? new List<SerializedPerson>();
@@ -844,12 +896,34 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// <param name="e">The <see cref="EventArgs"/> instance containing the event data.</param>
         protected void rGridPersonResults_GridRebind( object sender, EventArgs e )
         {
+            if ( !EnsureCanManagePeople() )
+            {
+                return;
+            }
+
             BindPersonGrid();
         }
 
         #endregion Modal Events
 
         #region Internal Methods
+
+        /// <summary>
+        /// Checks that the current user may search for, add, or create people, and warns them if not.
+        /// </summary>
+        /// <returns><c>true</c> if the current user may manage people; otherwise <c>false</c>.</returns>
+        private bool EnsureCanManagePeople()
+        {
+            if ( CanManagePeople )
+            {
+                return true;
+            }
+
+            mdlAddPerson.Hide();
+            mdlNewFamily.Hide();
+            maWarning.Show( "You must be signed in to add or search for people.", ModalAlertType.Warning );
+            return false;
+        }
 
         /// <summary>
         /// Refreshes the family.
@@ -967,7 +1041,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             }
 
             // Admin option whether add buttons can be displayed
-            var showAddButtons = GetAttributeValue( "EnableAddButtons" ).AsBoolean();
+            var showAddButtons = GetAttributeValue( "EnableAddButtons" ).AsBoolean() && CanManagePeople;
 
             divActions.Visible = showAddButtons;
             lbAddFamilyMember.Visible = showAddButtons;
@@ -1131,7 +1205,19 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             }
 
             // call list here to get virtual properties not supported in LINQ
-            var peopleList = peopleQry.ToList();
+            // cap the results so the search can't be used to list large parts of the database
+            var peopleList = peopleQry
+                .OrderBy( p => p.LastName )
+                .ThenBy( p => p.FirstName )
+                .Take( MaxPersonSearchResults )
+                .ToList();
+
+            // only expose contact info when the block is configured to show it
+            var showContactInfo = GetAttributeValue( "ShowContactInfo" ).AsBoolean();
+            foreach ( var column in rGridPersonResults.Columns.OfType<BoundField>().Where( c => c.DataField == "Phone" || c.DataField == "Email" ) )
+            {
+                column.Visible = showContactInfo;
+            }
 
             // load attributes to display additional person info
             peopleList.ForEach( p => p.LoadAttributes( rockContext ) );
@@ -1151,10 +1237,10 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                         : abilityLevelValues.Where( dv => dv.Guid.ToString()
                             .Equals( p.AttributeValues["AbilityLevel"].Value, StringComparison.OrdinalIgnoreCase ) )
                             .Select( dv => dv.Value ).FirstOrDefault(),
-                Phone = p.PhoneNumbers.Any( n => n.NumberTypeValueId == personPhoneType.Id )
+                Phone = showContactInfo && p.PhoneNumbers.Any( n => n.NumberTypeValueId == personPhoneType.Id )
                         ? p.PhoneNumbers.FirstOrDefault( n => n.NumberTypeValueId == personPhoneType.Id ).NumberFormatted
                         : string.Empty,
-                p.Email,
+                Email = showContactInfo ? p.Email : string.Empty,
                 HasSpecialNeeds = p.AttributeValues.Keys.Contains( SpecialNeedsKey )
                          ? p.AttributeValues[SpecialNeedsKey].Value.AsBoolean() ? "Yes" : "No"
                          : string.Empty

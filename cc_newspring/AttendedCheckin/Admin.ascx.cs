@@ -16,6 +16,7 @@ using Rock.CheckIn;
 using Rock.Constants;
 using Rock.Data;
 using Rock.Model;
+using Rock.Security;
 using Rock.Web.Cache;
 using Rock.Web.UI;
 using Rock.Web.UI.Controls;
@@ -56,15 +57,29 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             {
                 // Set the check-in state from values passed on query string
                 var themeRedirect = PageParameter( "ThemeRedirect" ).AsBoolean( false );
+                var allowManualSetup = GetAttributeValue( "AllowManualSetup" ).AsBoolean();
+                var enableLocationSharing = GetAttributeValue( "EnableLocationSharing" ).AsBoolean();
+
+                // When manual setup is off, only the device matched to this client may be used.
+                var matchedKioskId = allowManualSetup ? null : GetMatchedKioskId();
 
                 var preferredKioskId = PageParameter( "KioskId" ).AsIntegerOrNull();
-                if ( preferredKioskId != null )
+                if ( preferredKioskId != null && ( allowManualSetup || preferredKioskId == matchedKioskId ) )
                 {
                     LocalDeviceConfig.CurrentKioskId = preferredKioskId;
                 }
 
+                if ( !allowManualSetup && !enableLocationSharing && LocalDeviceConfig.CurrentKioskId != matchedKioskId )
+                {
+                    // A saved device that doesn't match this client can't be reused.
+                    LocalDeviceConfig.CurrentKioskId = matchedKioskId;
+                    LocalDeviceConfig.CurrentGroupTypeIds = null;
+                    CurrentCheckInState = null;
+                    CurrentWorkflow = null;
+                }
+
                 var checkinTypeId = PageParameter( "CheckinTypeId" ).AsIntegerOrNull();
-                if ( checkinTypeId != null )
+                if ( checkinTypeId != null && IsCheckinType( checkinTypeId.Value ) )
                 {
                     LocalDeviceConfig.CurrentCheckinTypeId = checkinTypeId;
                 }
@@ -72,11 +87,14 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 var queryStringConfig = PageParameter( "GroupTypeIds" );
                 if ( !string.IsNullOrEmpty( queryStringConfig ) )
                 {
-                    LocalDeviceConfig.CurrentGroupTypeIds = queryStringConfig.ToStringSafe()
+                    var requestedGroupTypeIds = queryStringConfig.ToStringSafe()
                        .Split( new char[] { ',' }, StringSplitOptions.RemoveEmptyEntries )
                        .ToList()
                        .Select( s => s.AsInteger() )
                        .ToList();
+
+                    // Only accept areas that are configured for the device.
+                    LocalDeviceConfig.CurrentGroupTypeIds = FilterToDeviceGroupTypes( LocalDeviceConfig.CurrentKioskId, requestedGroupTypeIds );
                 }
 
                 if ( CurrentCheckInState != null && CurrentCheckInState.Kiosk != null && LocalDeviceConfig.CurrentGroupTypeIds != null && LocalDeviceConfig.CurrentGroupTypeIds.Any() && !UserBackedUp )
@@ -87,19 +105,8 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     CurrentCheckInState = null;
                     CurrentWorkflow = null;
 
-                    // If checkin type not set, try to calculate it from the group types.
-                    if ( !LocalDeviceConfig.CurrentCheckinTypeId.HasValue )
-                    {
-                        foreach ( int groupTypeId in LocalDeviceConfig.CurrentGroupTypeIds )
-                        {
-                            var checkinType = GetCheckinType( groupTypeId );
-                            if ( checkinType != null )
-                            {
-                                LocalDeviceConfig.CurrentCheckinTypeId = checkinType.Id;
-                                break;
-                            }
-                        }
-                    }
+                    // Make sure the check-in type matches the configured group types.
+                    SetCheckinTypeFromGroupTypes( LocalDeviceConfig.CurrentGroupTypeIds );
 
                     // Save the check-in state
                     SaveState();
@@ -217,11 +224,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         {
             // match kiosk by ip/name.
             var ipAddress = RockPage.GetClientIpAddress();
-            var lookupKioskName = GetAttributeValue( "EnableReverseLookup" ).AsBoolean( false );
 
+            // reuse the device match for this request so the lookup only runs once
             var rockContext = new RockContext();
-            var checkInDeviceTypeId = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.DEVICE_TYPE_CHECKIN_KIOSK ).Id;
-            var device = new DeviceService( rockContext ).GetByIPAddress( ipAddress, checkInDeviceTypeId, lookupKioskName );
+            var matchedKioskId = GetMatchedKioskId();
+            var device = matchedKioskId.HasValue ? new DeviceService( rockContext ).Get( matchedKioskId.Value ) : null;
 
             var hostName = string.Empty;
             var deviceLocation = string.Empty;
@@ -277,7 +284,25 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 return;
             }
 
-            var selectedGroupTypes = hfGroupTypes.Value.SplitDelimitedValues().Select( int.Parse ).ToList();
+            if ( LocalDeviceConfig.CurrentKioskId == null || LocalDeviceConfig.CurrentKioskId == 0 )
+            {
+                // The posted kiosk is only trusted when manual setup is allowed or it is the device matched to this client.
+                var postedKioskId = hfKiosk.ValueAsInt();
+                if ( postedKioskId > 0 && ( GetAttributeValue( "AllowManualSetup" ).AsBoolean() || postedKioskId == GetMatchedKioskId() ) )
+                {
+                    LocalDeviceConfig.CurrentKioskId = postedKioskId;
+                }
+            }
+
+            if ( LocalDeviceConfig.CurrentKioskId == null || LocalDeviceConfig.CurrentKioskId == 0 )
+            {
+                maAlert.Show( "This device does not match a known check-in station.", ModalAlertType.Alert );
+                pnlContent.Update();
+                return;
+            }
+
+            // Only accept areas that are configured for the device.
+            var selectedGroupTypes = FilterToDeviceGroupTypes( LocalDeviceConfig.CurrentKioskId, hfGroupTypes.Value.SplitDelimitedValues().AsIntegerList() );
             if ( !selectedGroupTypes.Any() )
             {
                 hfGroupTypes.Value = ViewState["hfGroupTypes"] as string;
@@ -286,26 +311,11 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 return;
             }
 
-            if ( LocalDeviceConfig.CurrentKioskId == null || LocalDeviceConfig.CurrentKioskId == 0 )
+            // Calculate the check-in type from the selected group types. The saved value is
+            // persisted in a long-lived cookie, so it may belong to a different configuration.
+            if ( LocalDeviceConfig.CurrentKioskId.HasValue )
             {
-                LocalDeviceConfig.CurrentKioskId = hfKiosk.ValueAsInt();
-            }
-
-            // calculate checkin type from the group types if Kiosk and GroupTypes were passed
-            if ( LocalDeviceConfig.CurrentKioskId.HasValue && selectedGroupTypes.Any() && !LocalDeviceConfig.CurrentCheckinTypeId.HasValue )
-            {
-                if ( !LocalDeviceConfig.CurrentCheckinTypeId.HasValue )
-                {
-                    foreach ( int groupTypeId in selectedGroupTypes )
-                    {
-                        var checkinType = GetCheckinType( groupTypeId );
-                        if ( checkinType != null )
-                        {
-                            LocalDeviceConfig.CurrentCheckinTypeId = checkinType.Id;
-                            break;
-                        }
-                    }
-                }
+                SetCheckinTypeFromGroupTypes( selectedGroupTypes );
             }
 
             // return if kiosk isn't active
@@ -357,6 +367,9 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             {
                 SetDeviceIdCookie( kiosk );
                 LocalDeviceConfig.CurrentKioskId = kiosk.Id;
+
+                // Keep the geo-matched kiosk server-side so the OK button doesn't rely on a posted kiosk id.
+                SaveState();
             }
         }
 
@@ -528,6 +541,93 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         #region Internal Methods
 
         /// <summary>
+        /// Gets the identifier of the check-in kiosk matched to this client by IP address (or name).
+        /// </summary>
+        /// <returns>The matched kiosk identifier, or <c>null</c> if no kiosk matches.</returns>
+        private int? GetMatchedKioskId()
+        {
+            if ( _matchedKioskIdLoaded )
+            {
+                return _matchedKioskId;
+            }
+
+            var ipAddress = RockPage.GetClientIpAddress();
+            var lookupKioskName = GetAttributeValue( "EnableReverseLookup" ).AsBoolean( false );
+            var checkInDeviceTypeId = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.DEVICE_TYPE_CHECKIN_KIOSK ).Id;
+
+            using ( var rockContext = new RockContext() )
+            {
+                var device = new DeviceService( rockContext ).GetByIPAddress( ipAddress, checkInDeviceTypeId, lookupKioskName );
+                _matchedKioskId = device != null ? device.Id : ( int? ) null;
+                _matchedKioskIdLoaded = true;
+                return _matchedKioskId;
+            }
+        }
+
+        /// <summary>
+        /// The kiosk matched to this client, cached for the current request.
+        /// </summary>
+        private int? _matchedKioskId;
+
+        /// <summary>
+        /// Whether <see cref="_matchedKioskId"/> has been looked up for the current request.
+        /// </summary>
+        private bool _matchedKioskIdLoaded;
+
+        /// <summary>
+        /// Determines whether the group type is a check-in configuration (check-in template).
+        /// </summary>
+        /// <param name="groupTypeId">The group type identifier.</param>
+        /// <returns><c>true</c> if the group type is a check-in configuration; otherwise <c>false</c>.</returns>
+        private bool IsCheckinType( int groupTypeId )
+        {
+            var templateType = DefinedValueCache.Get( Rock.SystemGuid.DefinedValue.GROUPTYPE_PURPOSE_CHECKIN_TEMPLATE.AsGuid() );
+            var groupType = GroupTypeCache.Get( groupTypeId );
+            return templateType != null && groupType != null && groupType.GroupTypePurposeValueId == templateType.Id;
+        }
+
+        /// <summary>
+        /// Filters the requested group types to the ones configured for the device.
+        /// </summary>
+        /// <param name="kioskId">The kiosk identifier.</param>
+        /// <param name="groupTypeIds">The requested group type identifiers.</param>
+        /// <returns>The requested group types that belong to the device.</returns>
+        private List<int> FilterToDeviceGroupTypes( int? kioskId, List<int> groupTypeIds )
+        {
+            if ( !kioskId.HasValue || kioskId.Value <= 0 || groupTypeIds == null )
+            {
+                return new List<int>();
+            }
+
+            var deviceGroupTypeIds = GetDeviceGroupTypes( kioskId.Value ).Select( gt => gt.Id ).ToList();
+            return groupTypeIds.Where( id => deviceGroupTypeIds.Contains( id ) ).ToList();
+        }
+
+        /// <summary>
+        /// Sets the device's check-in type to the configuration that owns the given group types.
+        /// A CheckinTypeId on the query string is treated as an explicit override and is kept.
+        /// If no check-in type can be determined, the current value is left unchanged.
+        /// </summary>
+        /// <param name="groupTypeIds">The selected group type identifiers.</param>
+        private void SetCheckinTypeFromGroupTypes( IEnumerable<int> groupTypeIds )
+        {
+            if ( groupTypeIds == null || PageParameter( "CheckinTypeId" ).AsIntegerOrNull().HasValue )
+            {
+                return;
+            }
+
+            foreach ( int groupTypeId in groupTypeIds )
+            {
+                var checkinType = GetCheckinType( groupTypeId );
+                if ( checkinType != null )
+                {
+                    LocalDeviceConfig.CurrentCheckinTypeId = checkinType.Id;
+                    return;
+                }
+            }
+        }
+
+        /// <summary>
         /// Gets the primary check-in area to read settings from
         /// </summary>
         /// <param name="groupTypeId">The group type identifier.</param>
@@ -658,6 +758,16 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
         /// </summary>
         protected void SendTestPrint()
         {
+            // Test prints go only to this client's own device, unless the user administers this block.
+            var canTestPrint = LocalDeviceConfig.CurrentKioskId != null
+                && ( IsUserAuthorized( Rock.Security.Authorization.ADMINISTRATE ) || LocalDeviceConfig.CurrentKioskId == GetMatchedKioskId() );
+            if ( LocalDeviceConfig.CurrentKioskId != null && !canTestPrint )
+            {
+                maAlert.Show( "Test prints can only be sent from a known check-in station.", ModalAlertType.Alert );
+                pnlContent.Update();
+                return;
+            }
+
             if ( LocalDeviceConfig.CurrentKioskId != null )
             {
                 // get the current kiosk print options
@@ -708,7 +818,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                     }
                     else
                     {
-                        maAlert.Show( string.Format( "Can't connect to printer {0} from {1}", printerAddress, device.Name ), ModalAlertType.Alert );
+                        maAlert.Show( string.Format( "Can't connect to the printer for {0}", device.Name ), ModalAlertType.Alert );
                         pnlContent.Update();
                     }
 
@@ -718,7 +828,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                         socket.Close();
                     }
 
-                    maAlert.Show( string.Format( "Sent a test print job to {0} from {1}", printerAddress, device.Name ), ModalAlertType.Information );
+                    maAlert.Show( string.Format( "Sent a test print job from {0}", device.Name ), ModalAlertType.Information );
                     pnlContent.Update();
                 }
                 else
