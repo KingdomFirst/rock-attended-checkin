@@ -201,11 +201,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             var attributeGuidList = GetAttributeValue( "ProfileAttributes" ).SplitDelimitedValues();
             foreach ( var attributeGuid in attributeGuidList )
             {
-                var attribute = AttributeCache.Get( attributeGuid.AsGuid() );
-                if ( attribute != null && attribute.IsAuthorized( Authorization.EDIT, CurrentPerson ) )
-                {
-                    attribute.AddControl( phAttributes.Controls, string.Empty, "", true, true );
-                }
+                AttributeCache.Get( new Guid( attributeGuid ) ).AddControl( phAttributes.Controls, string.Empty, "", true, true );
             }
 
             hdrLocations.InnerText = DisplayPreference.GetDescription();
@@ -832,13 +828,7 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
             var attributeGuidList = GetAttributeValue( "ProfileAttributes" ).SplitDelimitedValues();
             foreach ( var attributeGuid in attributeGuidList )
             {
-                var attribute = AttributeCache.Get( attributeGuid.AsGuid(), rockContext );
-                if ( attribute == null || !attribute.IsAuthorized( Authorization.EDIT, CurrentPerson ) )
-                {
-                    // keep the stored value of attributes this user is not allowed to edit
-                    continue;
-                }
-
+                var attribute = AttributeCache.Get( new Guid( attributeGuid ), rockContext );
                 var attributeControl = phAttributes.FindControl( string.Format( "attribute_field_{0}", attribute.Id ) );
                 if ( attributeControl != null )
                 {
@@ -1204,25 +1194,10 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                 var attributeGuidList = GetAttributeValue( "ProfileAttributes" ).SplitDelimitedValues();
                 foreach ( var attributeGuid in attributeGuidList )
                 {
-                    var attribute = AttributeCache.Get( attributeGuid.AsGuid() );
-                    if ( attribute == null || !attribute.IsAuthorized( Authorization.VIEW, CurrentPerson ) )
+                    var attribute = AttributeCache.Get( new Guid( attributeGuid ) );
+                    if ( attribute != null )
                     {
-                        continue;
-                    }
-
-                    var attributeValue = person.GetAttributeValue( attribute.Key );
-                    if ( attribute.IsAuthorized( Authorization.EDIT, CurrentPerson ) )
-                    {
-                        attribute.AddControl( phAttributes.Controls, attributeValue, "", true, true );
-                    }
-                    else
-                    {
-                        // view-only attributes are shown as text and are not saved
-                        phAttributes.Controls.Add( new RockLiteral
-                        {
-                            Label = attribute.Name,
-                            Text = attribute.FieldType.Field.GetTextValue( attributeValue, attribute.ConfigurationValues ).EncodeHtml()
-                        } );
+                        attribute.AddControl( phAttributes.Controls, person.GetAttributeValue( attribute.Key ), "", true, true );
                     }
                 }
 
