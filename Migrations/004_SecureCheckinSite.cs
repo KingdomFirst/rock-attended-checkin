@@ -5,8 +5,8 @@ namespace cc.newspring.AttendedCheckIn.Migrations
     /// <summary>
     /// Secures the Rock Attended Check-in site. The site was originally created without any
     /// security rules, which left every attended check-in page open to anonymous visitors.
-    /// Rules are only added when the site and its pages have no rules yet, so security that an
-    /// administrator has already configured is kept.
+    /// Rules are only added when the site has no rules yet. Page rules are checked before site rules,
+    /// so security that an administrator has already configured on pages is kept.
     /// </summary>
     [MigrationNumber( 4, "17.0" )]
     public class SecureCheckinSite : Migration
@@ -19,21 +19,15 @@ namespace cc.newspring.AttendedCheckIn.Migrations
             Sql( @"
                 DECLARE @SiteId INT = (SELECT [Id] FROM [Site] WHERE [Guid] = '30FB46F7-4814-4691-852A-04FB56CC07F0')
                 DECLARE @SiteEntityTypeId INT = (SELECT [Id] FROM [EntityType] WHERE [Name] = 'Rock.Model.Site')
-                DECLARE @PageEntityTypeId INT = (SELECT [Id] FROM [EntityType] WHERE [Name] = 'Rock.Model.Page')
                 DECLARE @LoginPageId INT = (SELECT [Id] FROM [Page] WHERE [Guid] = '03CB988A-138C-448B-A43D-8891844EEB18')
 
                 IF @SiteId IS NOT NULL AND @SiteEntityTypeId IS NOT NULL
                 BEGIN
-                    -- Only add rules when nothing has been secured on the site or any of its pages yet
+                    -- Only add rules when the site itself has none. Page rules are checked before site rules,
+                    -- so pages an administrator has already secured keep their own rules.
                     IF NOT EXISTS (
                         SELECT 1 FROM [Auth]
                         WHERE [EntityTypeId] = @SiteEntityTypeId AND [EntityId] = @SiteId
-                    )
-                    AND NOT EXISTS (
-                        SELECT 1 FROM [Auth] a
-                        INNER JOIN [Page] p ON p.[Id] = a.[EntityId]
-                        INNER JOIN [Layout] l ON l.[Id] = p.[LayoutId]
-                        WHERE a.[EntityTypeId] = @PageEntityTypeId AND l.[SiteId] = @SiteId
                     )
                     BEGIN
                         -- Allow View to All Authenticated Users

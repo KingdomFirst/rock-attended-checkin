@@ -644,8 +644,8 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
                             {
                                 if ( !string.IsNullOrWhiteSpace( mergeField.Value ) )
                                 {
-                                    // remove ZPL command characters from the value and insert it literally (no $ substitutions)
-                                    var mergeValue = ZebraFormatString( EscapeZplFieldValue( mergeField.Value ) );
+                                    // insert the value literally (no $ substitutions)
+                                    var mergeValue = ZebraFormatString( mergeField.Value );
                                     printContent = Regex.Replace( printContent, string.Format( @"(?<=\^FD){0}(?=\^FS)", Regex.Escape( mergeField.Key ) ), m => mergeValue );
                                 }
                                 else
@@ -791,22 +791,6 @@ namespace RockWeb.Plugins.cc_newspring.AttendedCheckin
 
             // note this function is stateless and will add a new script for each postback
             ScriptManager.RegisterStartupScript( pnlSelectedGrid, pnlSelectedGrid.GetType(), "addLabelScript", script, true );
-        }
-
-        /// <summary>
-        /// Removes the ZPL command prefix characters (^ and ~) from a merge field value so person
-        /// data can't end the label field early or add printer commands.
-        /// </summary>
-        /// <param name="value">The merge field value.</param>
-        /// <returns>The value without ZPL command characters.</returns>
-        private static string EscapeZplFieldValue( string value )
-        {
-            if ( string.IsNullOrEmpty( value ) )
-            {
-                return value;
-            }
-
-            return value.Replace( "^", string.Empty ).Replace( "~", string.Empty );
         }
 
         /// <summary>
